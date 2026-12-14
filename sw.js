@@ -4,7 +4,11 @@
 // (2) requests to other websites (the API on Render, fonts, CDNs) are never touched or
 // cached, so scores, streaks, leaderboard and questions are always live data;
 // (3) bump CACHE below whenever you change this file's cached-file list.
-const CACHE = 'oxbridge-v5';
+// (4) NEW: the fixed library/font files from a few CDNs (never your API) are saved after the first load,
+// so icons, fonts and maths formatting still appear on a weak or missing connection.
+const CACHE = 'oxbridge-v6';
+const STATIC_CACHE = 'oxbridge-static-v1';       // kept across versions: these files never change
+const STATIC_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com', 'cdnjs.cloudflare.com', 'cdn.jsdelivr.net'];
 const SHELL = '/index.html';                     // the app page, stored under one fixed key
 const ASSETS = [
   '/',
@@ -13,7 +17,7 @@ const ASSETS = [
   '/icon-192.png',
   '/icon-512.png'
 ];
-const SLOW_NETWORK_MS = 5000;                    // after this long, show the saved copy while the new one downloads
+const SLOW_NETWORK_MS = 2500;                    // after this long, show the saved copy while the new one downloads
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -27,7 +31,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))   // remove every old cache
+      .then(keys => Promise.all(keys.filter(k => k !== CACHE && k !== STATIC_CACHE).map(k => caches.delete(k))))   // remove every old cache
       .then(() => self.clients.claim())
   );
 });
@@ -37,6 +41,24 @@ self.addEventListener('message', event => {
   const d = event.data;
   if(d === 'SKIP_WAITING' || (d && d.type === 'SKIP_WAITING')) self.skipWaiting();
 });
+
+// Library / font files from the allowed CDNs: saved copy first, otherwise download once and keep it.
+// (Google's font stylesheet is quietly refreshed each time because it can change; the rest are fixed versions.)
+function staticFirst(req, url){
+  return caches.open(STATIC_CACHE).then(cache =>
+    cache.match(req.url).then(hit => {
+      const fetchAndKeep = () => fetch(req.url, { mode: 'cors', credentials: 'omit' }).then(res => {
+        if(res && res.ok) cache.put(req.url, res.clone()).catch(() => {});
+        return res;
+      });
+      if(hit){
+        if(url.hostname === 'fonts.googleapis.com') fetchAndKeep().catch(() => null);
+        return hit;
+      }
+      return fetchAndKeep();
+    })
+  ).catch(() => fetch(req));                                   // anything unexpected: behave as if the worker was not here
+}
 
 // Where a file is stored: the app page always under SHELL, everything else by its path (no ?query)
 function cacheKey(url){
@@ -49,7 +71,11 @@ self.addEventListener('fetch', event => {
   if(req.method !== 'GET') return;                              // sending data (login, answers...) is never touched
   const url = new URL(req.url);
   if(url.protocol !== 'http:' && url.protocol !== 'https:') return;
-  if(url.origin !== self.location.origin) return;               // API, fonts, CDNs: straight to the network, never cached
+  if(url.origin !== self.location.origin){
+    // only the fixed library/font hosts are saved; your API and everything else go straight to the network, never cached
+    if(STATIC_HOSTS.indexOf(url.hostname) !== -1) event.respondWith(staticFirst(req, url));
+    return;
+  }
   if(url.searchParams.has('_c')) return;                        // the page's own "is there a new version?" check
   if(req.headers.has('range')) return;                          // audio/video seeking
 
@@ -113,4 +139,3 @@ self.addEventListener('notificationclick', event => {
     })
   );
 });
-                      
